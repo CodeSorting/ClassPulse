@@ -16,6 +16,9 @@ abstract class OnlineLearningPage extends OnlineFragment {
     protected JSONObject content;
     private long loadGeneration;
     private String lessonViewKey;
+    private long savedAt;
+    private String savedItems = "";
+    private boolean fromSaved, downloading;
 
     protected abstract String loadAction();
 
@@ -46,6 +49,7 @@ abstract class OnlineLearningPage extends OnlineFragment {
         loadGeneration++;
         loading = false;
         sending = false;
+        downloading = false;
         super.onStop();
     }
 
@@ -56,11 +60,42 @@ abstract class OnlineLearningPage extends OnlineFragment {
     protected void reload(boolean quiet) {
         if (loading) return;
         long generation = ++loadGeneration;
+        long token = viewToken();
         loading = true;
+        if (owner()) { loadNetwork(generation, quiet); return; }
+        repo.learningDownloads().read(screen.lessonId, loadAction(), new JSONObject(), new com.example.classpulse.online.OnlineRepository.Callback() {
+            public void success(JSONObject value) {
+                if (!current(token) || generation != loadGeneration) return;
+                content = value.optJSONObject("data");
+                savedAt = value.optLong("savedAt");
+                savedItems = "원문 " + value.optInt("parts") + "구간 · 요약 " + value.optInt("notes") + "개 · 퀴즈 " + value.optInt("quizzes") + "개";
+                fromSaved = true;
+                render();
+                repo.learningDownloads().refresh(screen.lessonId, new com.example.classpulse.online.OnlineRepository.Callback() {
+                    public void success(JSONObject updated) {
+                        if (current(token) && generation == loadGeneration) loadSaved(generation, false);
+                    }
+                    public void error(String reason, String message) {
+                        if (!current(token) || generation != loadGeneration) return;
+                        loading = false;
+                        if (accessRevoked(reason)) { content = null; savedAt = 0; fromSaved = false; }
+                        render();
+                        if (accessRevoked(reason)) OnlineLearningPage.this.error(message);
+                    }
+                });
+            }
+            public void error(String reason, String message) {
+                if (current(token) && generation == loadGeneration) loadNetwork(generation, quiet);
+            }
+        });
+    }
+
+    private void loadNetwork(long generation, boolean quiet) {
         learning(loadAction(), value -> {
             if (generation != loadGeneration) return;
             loading = false;
             content = value;
+            fromSaved = false;
             render();
         }, message -> {
             if (generation != loadGeneration) return;
@@ -68,6 +103,83 @@ abstract class OnlineLearningPage extends OnlineFragment {
             render();
             if (!quiet) error(message);
         });
+    }
+
+    private static boolean accessRevoked(String reason) {
+        return "PERMISSION_DENIED".equals(reason) || "MEMBERSHIP_REQUIRED".equals(reason)
+                || "NOT_FOUND".equals(reason) || "ACCESS_CHANGED".equals(reason);
+    }
+
+    private void loadSaved(long generation, boolean offline) {
+        long token = viewToken();
+        repo.learningDownloads().read(screen.lessonId, loadAction(), new JSONObject(), new com.example.classpulse.online.OnlineRepository.Callback() {
+            public void success(JSONObject value) {
+                if (!current(token) || generation != loadGeneration) return;
+                content = value.optJSONObject("data");
+                savedAt = value.optLong("savedAt");
+                savedItems = "원문 " + value.optInt("parts") + "구간 · 요약 " + value.optInt("notes") + "개 · 퀴즈 " + value.optInt("quizzes") + "개";
+                fromSaved = offline;
+                loading = false;
+                downloading = false;
+                render();
+            }
+            public void error(String reason, String message) {
+                if (!current(token) || generation != loadGeneration) return;
+                loading = false;
+                downloading = false;
+                render();
+                OnlineLearningPage.this.error(message);
+            }
+        });
+    }
+
+    protected void reviewStorage() {
+        if (owner() || !"ENDED".equals(lesson().optString("status"))) return;
+        String state = savedAt == 0 ? "원문·요약·퀴즈를 저장하면 인터넷 없이 다시 열 수 있어요."
+                : (fromSaved ? "기기 저장본 표시 · " : "기기 저장본 갱신 · ")
+                        + com.example.classpulse.ui.Ui.time(savedAt) + "\n" + savedItems;
+        ui.note(shell.content, state);
+        ui.button(shell.content, downloading ? "복습 자료 저장 중…"
+                : savedAt == 0 ? "복습 자료 기기에 저장" : "저장한 복습 자료 갱신", false, () -> {
+            downloading = true;
+            long generation = ++loadGeneration;
+            long token = viewToken();
+            render();
+            repo.learningDownloads().refresh(screen.lessonId, new com.example.classpulse.online.OnlineRepository.Callback() {
+                public void success(JSONObject value) {
+                    if (current(token) && generation == loadGeneration) loadSaved(generation, false);
+                }
+                public void error(String reason, String message) {
+                    if (!current(token) || generation != loadGeneration) return;
+                    downloading = false;
+                    loading = false;
+                    if (accessRevoked(reason)) { content = null; savedAt = 0; }
+                    render();
+                    OnlineLearningPage.this.error(message);
+                }
+            });
+        }).setEnabled(!downloading && !loading && !sending);
+    }
+
+    protected void readQuiz(String id, int version, Consumer<JSONObject> success) {
+        if (sending) return;
+        sending = true;
+        render();
+        long token = viewToken();
+        repo.learningDownloads().read(screen.lessonId, "getLearningQuiz",
+                com.example.classpulse.online.OnlineJson.values("quizId", id, "version", version),
+                new com.example.classpulse.online.OnlineRepository.Callback() {
+                    public void success(JSONObject value) {
+                        if (!current(token)) return;
+                        sending = false;
+                        success.accept(value.optJSONObject("data"));
+                    }
+                    public void error(String reason, String message) {
+                        if (!current(token)) return;
+                        sending = false;
+                        request("getLearningQuiz", success, "quizId", id, "version", version);
+                    }
+                });
     }
 
     protected void request(String action, Consumer<JSONObject> success, Object... fields) {

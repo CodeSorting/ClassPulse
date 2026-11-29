@@ -1,6 +1,7 @@
 "use strict";
 
-const { randomUUID, randomBytes, timingSafeEqual } = require("node:crypto");
+const { randomUUID, randomBytes, timingSafeEqual, createHmac } = require("node:crypto");
+const { FieldPath } = require("firebase-admin/firestore");
 const { ProviderError, parseClovaTranscript } = require("./ai-providers");
 
 const PART_LENGTH = 8000;
@@ -373,6 +374,117 @@ function createLearningService({ db, access, command, clock, id, text, integer, 
 
     const attempts = (uid, sid) => db.collection(`users/${uid}/lessonData/${sid}/attempts`);
 
+    // The mobile app never reads this collection. A quiz-specific secret makes aliases
+    // stable for retakes without allowing clients to recover UIDs or match other quizzes.
+    const reportRoot = (ref, quizId) => ref.collection("quizReports").doc(id(quizId));
+    const reportRows = (root, version) => root.collection("versions").doc(String(version)).collection("submissions");
+    const opaque = (secret, value) => createHmac("sha256", secret).update(value).digest("hex");
+    const reportId = (secret, uid, attemptId) => opaque(secret, JSON.stringify([uid, attemptId]));
+
+    function anonymousAttempt(secret, uid, result) {
+        return {
+            pseudonym: "익명 " + opaque(secret, uid).slice(0, 12).toUpperCase(),
+            score: result.score, total: result.items.length, submittedAt: result.submittedAt,
+            items: result.items.map(item => ({
+                prompt: item.prompt, choices: item.choices, selected: item.selected,
+                correctIndex: item.correctIndex, explanation: item.explanation
+            }))
+        };
+    }
+
+    async function importPreviousAttempts(ref, quizId) {
+        const root = reportRoot(ref, quizId);
+        const report = await db.runTransaction(async tx => {
+            const saved = (await tx.get(root)).data();
+            if (saved) return saved;
+            const initial = { secret: randomBytes(32).toString("hex") };
+            tx.create(root, initial);
+            return initial;
+        });
+        if (report.legacyImportedAt) return;
+        // One-time migration for answers submitted before anonymous reports existed.
+        // Pages and limited parallel writes keep the import bounded in memory.
+        let memberPage;
+        do {
+            let members = ref.collection("members").orderBy(FieldPath.documentId()).limit(100);
+            if (memberPage) members = members.startAfter(memberPage);
+            const page = await members.get();
+            for (const member of page.docs) {
+                let last;
+                do {
+                    let query = attempts(member.id, ref.id).where("quizId", "==", quizId).limit(100);
+                    if (last) query = query.startAfter(last);
+                    const results = await query.get();
+                    for (let start = 0; start < results.size; start += 10) {
+                        await Promise.all(results.docs.slice(start, start + 10).map(async doc => {
+                            const value = doc.data();
+                            const row = reportRows(root, integer(value.version))
+                                .doc(reportId(report.secret, member.id, doc.id));
+                            try {
+                                await row.create(anonymousAttempt(report.secret, member.id, value));
+                            } catch (error) {
+                                if (error.code !== 6) throw error; // already indexed by a new submission/import
+                            }
+                        }));
+                    }
+                    last = results.size === 100 ? results.docs[results.size - 1] : null;
+                } while (last);
+            }
+            memberPage = page.size === 100 ? page.docs[page.size - 1] : null;
+        } while (memberPage);
+        await root.set({ legacyImportedAt: clock() }, { merge: true });
+    }
+
+    async function reportVersion(tx, ref, p) {
+        const meta = (await tx.get(ref.collection("quizzes").doc(id(p.quizId)))).data();
+        if (!meta) fail("QUIZ_NOT_FOUND", "공개된 퀴즈를 찾지 못했어요.", "not-found");
+        const version = p.version == null ? meta.version : integer(p.version);
+        if (version < 1 || version > meta.version) fail("QUIZ_NOT_FOUND", "공개된 퀴즈 버전을 선택해 주세요.", "not-found");
+        const quiz = await quizVersion(tx, ref, p.quizId, version);
+        return { id: p.quizId, title: quiz.title, version, latestVersion: meta.version };
+    }
+
+    async function getAnonymousQuizResponses(uid, p) {
+        const ref = await checked(uid, p, true, async (tx, { ref }) => {
+            await reportVersion(tx, ref, p);
+            return ref;
+        });
+        await importPreviousAttempts(ref, p.quizId);
+        return checked(uid, p, true, async (tx, { ref }) => {
+            const quiz = await reportVersion(tx, ref, p);
+            const rows = reportRows(reportRoot(ref, p.quizId), quiz.version);
+            let query = rows.orderBy("submittedAt", "desc").orderBy(FieldPath.documentId(), "desc");
+            if (p.cursor) {
+                if (!/^[a-f0-9]{64}$/.test(p.cursor)) fail("INVALID_CURSOR", "답안 목록을 새로고침해 주세요.", "invalid-argument");
+                const cursor = await tx.get(rows.doc(p.cursor));
+                if (!cursor.exists) fail("INVALID_CURSOR", "답안 목록을 새로고침해 주세요.", "invalid-argument");
+                query = query.startAfter(cursor);
+            }
+            const page = await tx.get(query.limit(21));
+            const docs = page.docs.slice(0, 20);
+            const responses = docs.map(doc => {
+                const value = doc.data();
+                return { id: doc.id, pseudonym: value.pseudonym, score: value.score, total: value.total };
+            });
+            return { quiz, responses, nextCursor: page.size > 20 ? docs[docs.length - 1].id : "" };
+        });
+    }
+
+    function getAnonymousQuizResponse(uid, p) {
+        return checked(uid, p, true, async (tx, { ref }) => {
+            const quiz = await reportVersion(tx, ref, p);
+            if (!/^[a-f0-9]{64}$/.test(p.responseId || "")) fail("RESPONSE_NOT_FOUND", "제출 답안을 찾지 못했어요.", "not-found");
+            const doc = await tx.get(reportRows(reportRoot(ref, p.quizId), quiz.version).doc(p.responseId));
+            if (!doc.exists) fail("RESPONSE_NOT_FOUND", "제출 답안을 찾지 못했어요.", "not-found");
+            const value = doc.data();
+            // Explicit projection also protects against future identity fields added to storage.
+            return { id: doc.id, pseudonym: value.pseudonym, score: value.score, total: value.total,
+                items: value.items.map(item => ({ prompt: item.prompt, choices: item.choices,
+                    selected: item.selected, correctIndex: item.correctIndex, explanation: item.explanation })) };
+        });
+    }
+
+
     function getLearningQuizzes(uid, p) {
         return checked(uid, p, false, async (tx, { ref, owner }) => ({
             quizzes: await all(tx, ref.collection("quizzes")),
@@ -445,7 +557,13 @@ function createLearningService({ db, access, command, clock, id, text, integer, 
             const result = { id: attemptId, quizId: p.quizId, version: p.version, title: quiz.title,
                 items, score: items.filter(item => item.selected === item.correctIndex).length,
                 submittedAt: now, answersHash: hash(p.answers) };
+            const root = reportRoot(ref, p.quizId);
+            const report = (await tx.get(root)).data();
+            const secret = report?.secret || randomBytes(32).toString("hex");
+            if (!report) tx.create(root, { secret });
             tx.create(attempt, result);
+            tx.create(reportRows(root, p.version).doc(reportId(secret, uid, attemptId)),
+                anonymousAttempt(secret, uid, result));
             return result;
         });
     }
@@ -453,7 +571,8 @@ function createLearningService({ db, access, command, clock, id, text, integer, 
     return {
         acceptLectureResult,
         handlers: { getLectureMaterial, startLectureStt, saveLecturePart, publishLecture, saveLearningNote,
-            generateLearningDraft, getLearningQuizzes, saveLearningQuiz, getLearningQuiz, submitLearningQuiz }
+            generateLearningDraft, getLearningQuizzes, saveLearningQuiz, getLearningQuiz, submitLearningQuiz,
+            getAnonymousQuizResponses, getAnonymousQuizResponse }
     };
 }
 

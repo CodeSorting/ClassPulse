@@ -14,12 +14,36 @@ import java.util.List;
             OnlineDatabase.Document.class,
             OnlineDatabase.Draft.class,
             OnlineDatabase.Outbox.class,
-            OnlineDatabase.Conflict.class
+            OnlineDatabase.Conflict.class,
+            OnlineDatabase.LearningDownload.class,
+            OnlineDatabase.LearningChunk.class
         },
-        version = 1,
+        version = 2,
         exportSchema = true)
 public abstract class OnlineDatabase extends RoomDatabase {
     public abstract Store store();
+
+    public static final androidx.room.migration.Migration MIGRATION_1_2 =
+            new androidx.room.migration.Migration(1, 2) {
+                @Override public void migrate(@NonNull androidx.sqlite.db.SupportSQLiteDatabase db) {
+                    db.execSQL("CREATE TABLE IF NOT EXISTS `learning_downloads` (`sessionId` TEXT NOT NULL, `savedAt` INTEGER NOT NULL, `materialVersion` INTEGER NOT NULL, `partCount` INTEGER NOT NULL, `noteCount` INTEGER NOT NULL, `quizCount` INTEGER NOT NULL, PRIMARY KEY(`sessionId`))");
+                    db.execSQL("CREATE TABLE IF NOT EXISTS `learning_chunks` (`sessionId` TEXT NOT NULL, `resource` TEXT NOT NULL, `position` INTEGER NOT NULL, `count` INTEGER NOT NULL, `json` TEXT NOT NULL, PRIMARY KEY(`sessionId`, `resource`, `position`))");
+                }
+            };
+
+    @Entity(tableName = "learning_downloads")
+    public static class LearningDownload {
+        @PrimaryKey @NonNull public String sessionId = "";
+        public long savedAt, materialVersion;
+        public int partCount, noteCount, quizCount;
+    }
+
+    /** Bounded rows keep a whole Korean lecture below SQLite CursorWindow's per-row limit. */
+    @Entity(tableName = "learning_chunks", primaryKeys = {"sessionId", "resource", "position"})
+    public static class LearningChunk {
+        @NonNull public String sessionId = "", resource = "", json = "";
+        public int position, count;
+    }
 
     public static String accountKey(String uid) {
         try {
@@ -39,6 +63,7 @@ public abstract class OnlineDatabase extends RoomDatabase {
                         c.getApplicationContext(),
                         OnlineDatabase.class,
                         "classpulse-user-" + accountKey(uid) + ".db")
+                .addMigrations(MIGRATION_1_2)
                 .build();
     }
 
@@ -104,6 +129,24 @@ public abstract class OnlineDatabase extends RoomDatabase {
 
     @Dao
     public interface Store {
+        @Query("SELECT * FROM learning_downloads WHERE sessionId=:sid")
+        LiveData<LearningDownload> learningDownload(String sid);
+
+        @Query("SELECT * FROM learning_downloads WHERE sessionId=:sid")
+        LearningDownload savedLearning(String sid);
+
+        @Upsert void saveLearning(LearningDownload row);
+        @Upsert void saveLearningChunk(LearningChunk row);
+
+        @Query("SELECT * FROM learning_chunks WHERE sessionId=:sid AND resource=:resource ORDER BY position")
+        List<LearningChunk> learningChunks(String sid, String resource);
+
+        @Query("DELETE FROM learning_chunks WHERE sessionId=:sid")
+        void deleteLearningChunks(String sid);
+
+        @Query("DELETE FROM learning_downloads WHERE sessionId=:sid")
+        void deleteLearning(String sid);
+
         @Query("SELECT * FROM session_cache WHERE accessible=1 ORDER BY createdAt DESC")
         LiveData<List<Session>> sessions();
 

@@ -33,6 +33,7 @@ android {
     buildFeatures {
         viewBinding = true
     }
+    sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
     testOptions {
         animationsDisabled = true
     }

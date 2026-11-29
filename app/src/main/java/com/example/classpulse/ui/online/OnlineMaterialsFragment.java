@@ -132,6 +132,7 @@ public final class OnlineMaterialsFragment extends OnlineLearningPage {
                                 ? (teacher ? "2단계 · 대주제별 요약과 보충 설명 작성" : "대주제별 요약과 교수 보충 설명")
                         : teacher ? "1단계 · 녹음을 원문으로 바꾸고 검토해 공개해요"
                         : "수업 원문 · 대주제별 요약 · 보충 설명");
+        reviewStorage();
         if (teacher && section.isEmpty()) showRecording(lesson.optString("status"));
         ui.button(shell.content, loading ? "자료 불러오는 중…" : "자료 상태 새로고침", false, this::reload)
                 .setEnabled(!loading && !sending);

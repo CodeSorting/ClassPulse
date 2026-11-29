@@ -80,6 +80,8 @@ public final class OnlineQuizzesFragment extends OnlineLearningPage {
         boolean teacher = owner();
         shell.roleLabel.setText(teacher ? "교수자" : "학생");
         ui.heading(shell.content, lesson.optString("title"), teacher ? "대주제별 문제 작성과 공개" : "대주제별 복습과 풀이 기록");
+        reviewStorage();
+        if (!teacher) ui.note(shell.content, "저장한 문제는 오프라인에서도 볼 수 있어요. 제출·채점은 인터넷 연결이 필요해요.");
         if (content == null) {
             ui.button(shell.content, loading ? "불러오는 중…" : "퀴즈 새로고침", false, this::reload).setEnabled(!loading);
             return;
@@ -95,6 +97,17 @@ public final class OnlineQuizzesFragment extends OnlineLearningPage {
 
     private void showTeacherList() {
         ui.button(shell.content, "대주제 선택 · 퀴즈 작성", true, () -> chooseTopic(false, this::editTopic));
+        JSONArray publishedQuizzes = content.optJSONArray("quizzes");
+        if (publishedQuizzes != null && publishedQuizzes.length() > 0) {
+            ui.section(shell.content, "학생 제출 답안", "공개한 퀴즈의 풀이와 채점 결과를 익명으로 확인해요.");
+            for (int i = 0; i < publishedQuizzes.length(); i++) {
+                JSONObject publishedQuiz = publishedQuizzes.optJSONObject(i);
+                if (publishedQuiz == null) continue;
+                ui.button(shell.content, publishedQuiz.optString("title") + " · 익명 답안 보기", false,
+                        () -> open("online_quiz_responses", screen.withQuiz(publishedQuiz.optString("id"))));
+            }
+        }
+        ui.section(shell.content, "퀴즈 편집", "");
         JSONArray drafts = content.optJSONArray("drafts");
         if (drafts == null) return;
         for (int i = 0; i < drafts.length(); i++) {
@@ -242,7 +255,7 @@ public final class OnlineQuizzesFragment extends OnlineLearningPage {
 
     private void take(JSONObject available) {
         String id = available.optString("id");
-        request("getLearningQuiz", value -> {
+        readQuiz(id, available.optInt("version"), value -> {
             JSONArray questions = value.optJSONArray("items");
             if (questions == null || questions.length() == 0) {
                 render();
@@ -258,7 +271,7 @@ public final class OnlineQuizzesFragment extends OnlineLearningPage {
             result = null;
             render();
             shell.scroll.scrollTo(0, 0);
-        }, "quizId", id, "version", available.optInt("version"));
+        });
     }
 
     private void showQuestion() {

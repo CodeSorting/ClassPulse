@@ -26,10 +26,21 @@ public final class OnlineSessionFragment extends OnlineFragment {
     private Bundle studentState;
     private boolean studentLayout;
     private String recordingNotice = "";
+    private long reviewSavedAt;
+    private String reviewSavedItems = "";
+    private boolean savingReview;
 
     @Override
     public void onStart() {
         super.onStart();
+        if (repo != null) repo.learningDownloads().observe(screen.lessonId).observe(getViewLifecycleOwner(), saved -> {
+            long nextSavedAt = saved == null ? 0 : saved.savedAt;
+            String nextItems = saved == null ? "" : "원문 " + saved.partCount + "구간 · 요약 " + saved.noteCount + "개 · 퀴즈 " + saved.quizCount + "개";
+            if (nextSavedAt == reviewSavedAt && nextItems.equals(reviewSavedItems)) return;
+            reviewSavedAt = nextSavedAt;
+            reviewSavedItems = nextItems;
+            render();
+        });
         LectureRecording.events().removeObservers(getViewLifecycleOwner());
         LectureRecording.events().observe(getViewLifecycleOwner(), event -> {
             if (repo != null && event != null && repo.uid.equals(event.uid)
@@ -370,6 +381,11 @@ public final class OnlineSessionFragment extends OnlineFragment {
             return;
         }
         ui.section(shell.content, "수업 후 복습", "전체 원문과 요약을 나눠서 보고, 퀴즈로 확인해요.");
+        ui.note(shell.content, reviewSavedAt == 0 ? "인터넷 없이 복습하려면 자료를 기기에 저장해 주세요."
+                : "공개 자료 기기 저장 · " + Ui.time(reviewSavedAt) + "\n" + reviewSavedItems);
+        ui.button(shell.content, savingReview ? "복습 자료 저장 중…"
+                : reviewSavedAt == 0 ? "복습 자료 기기에 저장" : "저장한 복습 자료 갱신", false, this::saveReview)
+                .setEnabled(!savingReview);
         ui.card(shell.content, "전체 강의 원문", "수업 처음부터 끝까지 구간별로 읽어요.",
                 "원문", () -> open("online_transcript"));
         ui.card(shell.content, "대주제별 요약·보충 설명", "핵심만 빠르게 다시 봐요.",
@@ -379,6 +395,26 @@ public final class OnlineSessionFragment extends OnlineFragment {
         ui.card(shell.content, "내 질문·표시 기록", "궁금했던 순간과 작성 중인 질문을 다시 찾아요.",
                 "나만 보는 기록", () -> open("online_records", screen.forLesson(screen.lessonId)));
         ui.note(shell.content, "공개 Q&A는 이 화면 아래쪽에서 대주제별로 확인할 수 있어요.");
+    }
+
+    private void saveReview() {
+        if (savingReview) return;
+        savingReview = true;
+        long token = viewToken();
+        render();
+        repo.learningDownloads().refresh(screen.lessonId, new OnlineRepository.Callback() {
+            public void success(JSONObject value) {
+                savingReview = false;
+                if (!current(token)) return;
+                reviewSavedAt = value.optLong("savedAt");
+                render();
+                android.widget.Toast.makeText(requireContext(), "공개된 복습 자료를 기기에 저장했어요.", android.widget.Toast.LENGTH_SHORT).show();
+            }
+            public void error(String reason, String message) {
+                savingReview = false;
+                if (current(token)) { render(); OnlineSessionFragment.this.error(message); }
+            }
+        });
     }
 
     private void renderReactionPages(List<OnlineDatabase.Document> outline, String currentTopic) {

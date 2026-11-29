@@ -1576,4 +1576,101 @@ public class OnlineEmulatorInstrumentedTest {
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         onView(withId(R.id.screen_title)).check(matches(withText("내 정보")));
     }
+
+    @Test
+    public void studentDownloadsPublishedReviewWithRealApisAndUpdatesVersions() throws Exception {
+        Client teacher = client(), student = client();
+        JSONObject fixture = create(teacher);
+        String sid = fixture.optString("sid"), topic = fixture.optString("first");
+        join(teacher, student, sid);
+        mutate(teacher, "changeProgress", OnlineJson.values("sessionId", sid, "action", "START", "expectedProgressVersion", 0));
+        mutate(teacher, "changeProgress", OnlineJson.values("sessionId", sid, "action", "END", "expectedProgressVersion", 1));
+        JSONArray items = new JSONArray().put(OnlineJson.values("prompt", "조건 사건은 무엇인가요?",
+                "choices", new JSONArray().put("A").put("B").put("C").put("D"), "correctIndex", 1, "explanation", "교수의 해설"));
+        mutate(teacher, "learning.saveLearningNote", OnlineJson.values("sessionId", sid, "topicId", topic,
+                "summary", "처음 공개한 요약", "supplement", "공개된 보충 설명", "baseRevision", 0, "publish", true));
+        mutate(teacher, "learning.saveLearningQuiz", OnlineJson.values("sessionId", sid, "topicId", topic,
+                "title", "저장할 퀴즈", "items", items, "baseRevision", 0, "publish", true));
+        java.util.function.Function<java.util.function.Consumer<OnlineRepository.Callback>, JSONObject> wait = action -> {
+            CompletableFuture<JSONObject> completed = new CompletableFuture<>();
+            action.accept(new OnlineRepository.Callback() {
+                public void success(JSONObject value) { completed.complete(value); }
+                public void error(String code, String message) { completed.completeExceptionally(new AssertionError(code + ": " + message)); }
+            });
+            try { return completed.get(45, TimeUnit.SECONDS); }
+            catch (Exception error) { throw new AssertionError(error); }
+        };
+        wait.apply(cb -> student.repo.learningDownloads().refresh(sid, cb));
+        JSONObject cached = wait.apply(cb -> student.repo.learningDownloads().read(sid, "getLectureMaterial", new JSONObject(), cb));
+        assertEquals("처음 공개한 요약", cached.getJSONObject("data").getJSONArray("notes").getJSONObject(0).getString("summary"));
+        JSONObject quiz = wait.apply(cb -> student.repo.learningDownloads().read(sid, "getLearningQuiz",
+                OnlineJson.values("quizId", topic, "version", 1), cb)).getJSONObject("data");
+        assertFalse(quiz.getJSONArray("items").getJSONObject(0).has("correctIndex"));
+        assertFalse(quiz.getJSONArray("items").getJSONObject(0).has("explanation"));
+        mutate(teacher, "learning.saveLearningNote", OnlineJson.values("sessionId", sid, "topicId", topic,
+                "summary", "다시 공개한 요약", "supplement", "수정 보충 설명", "baseRevision", 1, "publish", true));
+        mutate(teacher, "learning.saveLearningQuiz", OnlineJson.values("sessionId", sid, "topicId", topic,
+                "title", "갱신할 퀴즈", "items", items, "baseRevision", 1, "publish", true));
+        wait.apply(cb -> student.repo.learningDownloads().refresh(sid, cb));
+        cached = wait.apply(cb -> student.repo.learningDownloads().read(sid, "getLectureMaterial", new JSONObject(), cb));
+        assertEquals("다시 공개한 요약", cached.getJSONObject("data").getJSONArray("notes").getJSONObject(0).getString("summary"));
+        quiz = wait.apply(cb -> student.repo.learningDownloads().read(sid, "getLearningQuiz",
+                OnlineJson.values("quizId", topic, "version", 2), cb)).getJSONObject("data");
+        assertEquals("갱신할 퀴즈", quiz.getString("title"));
+        assertEquals(2, quiz.getInt("version"));
+    }
+
+
+    @Test
+    public void teacherInspectsAnonymousQuizAnswersRetakesAndVersions() throws Exception {
+        Client teacher = client(), student = client();
+        JSONObject fixture = create(teacher);
+        String sid = fixture.optString("sid"), topic = fixture.optString("first");
+        join(teacher, student, sid);
+        mutate(teacher, "changeProgress", OnlineJson.values(
+                "sessionId", sid, "action", "START", "expectedProgressVersion", 0));
+        mutate(teacher, "changeProgress", OnlineJson.values(
+                "sessionId", sid, "action", "END", "expectedProgressVersion", 1));
+        JSONArray items = new JSONArray().put(OnlineJson.values("prompt", "가능한 결과 수는?",
+                "choices", new JSONArray().put("한 개").put("두 개").put("세 개").put("네 개"),
+                "correctIndex", 1, "explanation", "가능한 결과를 세면 두 개예요."));
+        mutate(teacher, "learning.saveLearningQuiz", OnlineJson.values("sessionId", sid,
+                "topicId", topic, "title", "익명 복습 테스트", "baseRevision", 0, "publish", true, "items", items));
+        for (int choice : new int[] { 0, 1 })
+            mutate(student, "learning.submitLearningQuiz", OnlineJson.values("sessionId", sid,
+                    "quizId", topic, "version", 1, "attemptId", OnlineJson.id(), "answers", new JSONArray().put(choice)));
+        JSONObject report = call(teacher, "learning.getAnonymousQuizResponses", OnlineJson.values("sessionId", sid, "quizId", topic));
+        String alias = report.getJSONArray("responses").getJSONObject(0).getString("pseudonym");
+        assertEquals(alias, report.getJSONArray("responses").getJSONObject(1).getString("pseudonym"));
+        assertFalse(report.toString().contains(student.uid));
+        showSession(teacher, sid);
+        scenario.onActivity(a -> a.navigate("online_quizzes", ScreenContext.empty().forLesson(sid)));
+        await(() -> hasTextInHierarchy("익명 복습 테스트 · 익명 답안 보기"));
+        clickStableText("익명 복습 테스트 · 익명 답안 보기");
+        await(() -> hasTextInHierarchy("맞힌 문제 1 / 1 · 답안 보기"));
+        onView(withText(alias)).check(matches(isDisplayed()));
+        onView(withText("불러온 제출 2건")).check(matches(isDisplayed()));
+        capture("anonymous-quiz-list");
+        clickStableText("맞힌 문제 0 / 1 · 답안 보기");
+        await(() -> hasText("문제 1 · 오답"));
+        onView(withText("1. 한 개 [학생 선택]")).check(matches(isDisplayed()));
+        onView(withText("2. 두 개 [정답]")).check(matches(isDisplayed()));
+        capture("anonymous-quiz-answer");
+        onView(withText("닫기")).perform(click());
+        scenario.recreate();
+        await(() -> hasTextInHierarchy("맞힌 문제 1 / 1 · 답안 보기"));
+        mutate(teacher, "learning.saveLearningQuiz", OnlineJson.values("sessionId", sid,
+                "topicId", topic, "title", "익명 복습 테스트", "baseRevision", 1, "publish", true, "items", items));
+        clickStableText("답안 새로고침");
+        await(() -> hasTextInHierarchy("맞힌 문제 1 / 1 · 답안 보기"));
+        clickStableText("공개 버전 1 · 버전 선택");
+        onView(withText("버전 2")).perform(click());
+        await(() -> hasTextInHierarchy("이 버전에 제출된 답안이 없어요."));
+        clickStableText("공개 버전 2 · 버전 선택");
+        onView(withText("버전 1")).perform(click());
+        await(() -> hasTextInHierarchy("불러온 제출 2건"));
+        androidx.test.espresso.Espresso.pressBack();
+        await(() -> hasTextInHierarchy("대주제 선택 · 퀴즈 작성"));
+    }
+
 }

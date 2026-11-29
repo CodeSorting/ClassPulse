@@ -241,3 +241,128 @@ test("unit validation, failed jobs, and post-class final chunks cannot erase exi
         params: { userdata: sent[2].userdata } });
     assert.equal((await f.run(f.teacher, "getLectureMaterial")).parts.length, 2);
 });
+
+const quizItem = { prompt: "조건부 확률은?", choices: ["1", "2", "3", "4"], correctIndex: 2, explanation: "조건 사건을 기준으로 계산해요." };
+async function publishReportQuiz(f, topicId = f.topic, baseRevision = 0) {
+    await f.mutate(f.teacher, "saveLearningQuiz", {
+        topicId, title: "익명 답안 테스트", items: [quizItem], baseRevision, publish: true
+    });
+}
+
+test("anonymous quiz reports redact identity, group retakes and keep immutable grading versions", async () => {
+    const f = await fixture();
+    await publishReportQuiz(f);
+    const attempt = { quizId: f.topic, version: 1, attemptId: randomUUID(), answers: [2] };
+    await f.mutate(f.student, "submitLearningQuiz", attempt);
+    await f.mutate(f.student, "submitLearningQuiz", attempt);
+    await f.mutate(f.student, "submitLearningQuiz", { ...attempt, attemptId: randomUUID(), answers: [0] });
+    const another = randomUUID();
+    await f.session.collection("members").doc(another).set({ state: "ACTIVE" });
+    await f.mutate(another, "submitLearningQuiz", { ...attempt, attemptId: randomUUID() });
+    const report = await f.run(f.teacher, "getAnonymousQuizResponses", { quizId: f.topic });
+    assert.equal(report.quiz.version, 1);
+    assert.equal(report.responses.length, 3);
+    assert.equal(report.nextCursor, "");
+    const aliases = report.responses.map(r => r.pseudonym);
+    assert.equal(new Set(aliases).size, 2);
+    const repeated = aliases.find(alias => aliases.filter(a => a === alias).length === 2);
+    assert.ok(repeated);
+    assert.deepEqual(report.responses.filter(r => r.pseudonym === repeated).map(r => r.score).sort(), [0, 1]);
+    for (const row of report.responses) {
+        assert.deepEqual(Object.keys(row).sort(), ["id", "pseudonym", "score", "total"]);
+        assert.match(row.id, /^[a-f0-9]{64}$/);
+        const detail = await f.run(f.teacher, "getAnonymousQuizResponse", {
+            quizId: f.topic, version: 1, responseId: row.id
+        });
+        assert.equal(detail.items[0].correctIndex, 2);
+        assert.equal(detail.items[0].explanation, quizItem.explanation);
+        assert.equal(detail.score, row.score);
+        for (const identity of [f.student, another, attempt.attemptId, "answersHash", "submittedAt", "secret"])
+            assert.equal(JSON.stringify(detail).includes(identity), false, identity);
+    }
+    assert.equal(JSON.stringify(report).includes(f.student), false);
+    await publishReportQuiz(f, f.nextTopic);
+    await f.mutate(f.student, "submitLearningQuiz", { ...attempt, quizId: f.nextTopic, attemptId: randomUUID() });
+    const otherQuiz = await f.run(f.teacher, "getAnonymousQuizResponses", { quizId: f.nextTopic });
+    assert.notEqual(otherQuiz.responses[0].pseudonym, repeated);
+    await assert.rejects(f.run(f.teacher, "getAnonymousQuizResponse", {
+        quizId: f.nextTopic, version: 1, responseId: report.responses[0].id
+    }), { reason: "RESPONSE_NOT_FOUND" });
+    await publishReportQuiz(f, f.topic, 1);
+    await f.mutate(f.student, "submitLearningQuiz", { ...attempt, version: 2, attemptId: randomUUID() });
+    const latest = await f.run(f.teacher, "getAnonymousQuizResponses", { quizId: f.topic });
+    assert.equal(latest.quiz.version, 2);
+    assert.equal(latest.responses.length, 1);
+    assert.equal(latest.responses[0].pseudonym, repeated);
+    assert.equal((await f.run(f.teacher, "getAnonymousQuizResponses", { quizId: f.topic, version: 1 })).responses.length, 3);
+});
+
+test("anonymous reporting is professor-only; mobile clients cannot read identities, secrets or raw reports", async () => {
+    const f = await fixture();
+    await publishReportQuiz(f);
+    const attemptId = randomUUID();
+    await f.mutate(f.student, "submitLearningQuiz", { quizId: f.topic, version: 1, attemptId, answers: [2] });
+    for (const uid of [f.student, f.stranger]) {
+        await assert.rejects(f.run(uid, "getAnonymousQuizResponses", { quizId: f.topic }), { reason: "OWNER_REQUIRED" });
+        await assert.rejects(f.run(uid, "getAnonymousQuizResponse", {
+            quizId: f.topic, version: 1, responseId: "0".repeat(64)
+        }), { reason: "OWNER_REQUIRED" });
+    }
+    const list = await f.run(f.teacher, "getAnonymousQuizResponses", { quizId: f.topic });
+    const root = f.session.collection("quizReports").doc(f.topic);
+    const row = root.collection("versions").doc("1").collection("submissions").doc(list.responses[0].id);
+    // Even if storage gains identity fields later, the API must return only its allowlist.
+    await row.update({ uid: f.student, email: "private@example.test", authorUid: f.student });
+    const detail = await f.run(f.teacher, "getAnonymousQuizResponse", {
+        quizId: f.topic, version: 1, responseId: row.id
+    });
+    assert.deepEqual(Object.keys(detail).sort(), ["id", "items", "pseudonym", "score", "total"]);
+    for (const uid of [f.teacher, f.student, f.stranger]) {
+        const client = env.authenticatedContext(uid).firestore();
+        await assertFails(getDoc(doc(client, root.path)));
+        await assertFails(getDoc(doc(client, row.path)));
+        if (uid !== f.student) await assertFails(getDoc(doc(client, `users/${f.student}/lessonData/${f.sid}/attempts/${attemptId}`)));
+    }
+    await assertSucceeds(getDoc(doc(env.authenticatedContext(f.student).firestore(),
+        `users/${f.student}/lessonData/${f.sid}/attempts/${attemptId}`)));
+    await f.session.update({ deletedAt: Timestamp.now() });
+    await assert.rejects(f.run(f.teacher, "getAnonymousQuizResponses", { quizId: f.topic }), { reason: "NOT_FOUND" });
+    await assert.rejects(f.run(f.teacher, "getAnonymousQuizResponse", {
+        quizId: f.topic, version: 1, responseId: row.id
+    }), { reason: "NOT_FOUND" });
+});
+
+test("legacy attempts import once, paginate without duplicates at tied timestamps and do not alter personal results", async () => {
+    const f = await fixture();
+    await publishReportQuiz(f);
+    const personal = db.collection(`users/${f.student}/lessonData/${f.sid}/attempts`);
+    const now = Timestamp.now();
+    const batch = db.batch();
+    for (let i = 0; i < 45; i++) {
+        const id = randomUUID();
+        batch.create(personal.doc(id), { id, quizId: f.topic, version: 1, title: "이전 답안",
+            items: [{ ...quizItem, selected: i % 4 }], score: i % 4 === 2 ? 1 : 0, submittedAt: now, answersHash: "old-hash" });
+    }
+    await batch.commit();
+    const before = (await personal.get()).docs.map(d => [d.id, d.data()]);
+    const seen = new Set();
+    let cursor = "", pages = 0;
+    do {
+        const result = await f.run(f.teacher, "getAnonymousQuizResponses", { quizId: f.topic, version: 1, cursor });
+        assert.ok(result.responses.length <= 20);
+        for (const row of result.responses) { assert.equal(seen.has(row.id), false); seen.add(row.id); }
+        cursor = result.nextCursor;
+        pages++;
+    } while (cursor && pages < 5);
+    assert.equal(pages, 3);
+    assert.equal(seen.size, 45);
+    assert.deepEqual((await personal.get()).docs.map(d => [d.id, d.data()]), before);
+    const root = f.session.collection("quizReports").doc(f.topic);
+    const migratedAt = (await root.get()).data().legacyImportedAt;
+    await f.run(f.teacher, "getAnonymousQuizResponses", { quizId: f.topic });
+    assert.equal((await root.get()).data().legacyImportedAt, migratedAt);
+    await f.mutate(f.student, "submitLearningQuiz", { quizId: f.topic, version: 1, attemptId: randomUUID(), answers: [2] });
+    assert.equal((await root.collection("versions/1/submissions").count().get()).data().count, 46);
+    for (const payload of [{ cursor: "bad" }, { cursor: "0".repeat(64) }, { version: 0 }, { version: 2 }])
+        await assert.rejects(f.run(f.teacher, "getAnonymousQuizResponses", { quizId: f.topic, ...payload }));
+});

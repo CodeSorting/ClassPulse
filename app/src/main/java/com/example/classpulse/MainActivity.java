@@ -383,6 +383,9 @@ public final class MainActivity extends AppCompatActivity {
             case "online_quizzes":
                 f = new OnlineQuizzesFragment();
                 break;
+            case "online_quiz_responses":
+                f = new OnlineQuizResponsesFragment();
+                break;
             case "home":
                 f = new HomeFragment();
                 break;

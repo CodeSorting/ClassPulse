@@ -21,6 +21,7 @@ public final class OnlineRepository implements AutoCloseable {
     }
 
     public final String uid;
+    private final LearningDownloads learningDownloads;
     final OnlineDatabase db;
     private final Store store;
     private final OnlineTransport transport;
@@ -47,7 +48,10 @@ public final class OnlineRepository implements AutoCloseable {
         store = db.store();
         this.transport = transport;
         this.schedule = schedule;
+        learningDownloads = new LearningDownloads(db, transport, uid, this::active, io, this::bootstrap);
     }
+
+    public LearningDownloads learningDownloads() { return learningDownloads; }
 
     public LiveData<List<Session>> sessions() {
         return store.sessions();
@@ -929,6 +933,7 @@ public final class OnlineRepository implements AutoCloseable {
     public void close() {
         if (closed) return;
         closed = true;
+        learningDownloads.close();
         for (OnlineTransport.Subscription s : subscriptions) s.close();
         subscriptions.clear();
         callbacks.clear();
