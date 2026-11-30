@@ -127,8 +127,8 @@ public final class OnlineMaterialsFragment extends OnlineLearningPage {
         boolean wantNotes = !"transcript".equals(section);
         ui.heading(shell.content, lesson.optString("title"),
                 "transcript".equals(section) ? "수업 처음부터 끝까지, 구간별 전체 원문"
-                        : "summary".equals(section) ? "대주제별 요약과 교수 보충 설명"
-                        : "수업 원문 · 대주제별 요약 · 보충 설명");
+                        : "summary".equals(section) ? "소단원별 요약과 교수 보충 설명"
+                        : "수업 원문 · 소단원별 요약 · 보충 설명");
         if (teacher && section.isEmpty()) showRecording(lesson.optString("status"));
         ui.button(shell.content, loading ? "자료 불러오는 중…" : "자료 상태 새로고침", false, this::reload)
                 .setEnabled(!loading && !sending);
@@ -156,15 +156,15 @@ public final class OnlineMaterialsFragment extends OnlineLearningPage {
     private void showRecording(String state) {
         boolean recording = LectureRecording.isRecording(repo.uid, screen.lessonId);
         LectureRecording.Saved saved = LectureRecording.saved(requireContext(), repo.uid, screen.lessonId);
-        ui.section(shell.content, "대단원 자동 녹음", recording ? "자동 녹음 사용 중" : saved == null ? "저장된 녹음 없음" : "기기에 저장된 녹음 있음");
+        ui.section(shell.content, "소단원 자동 녹음", recording ? "자동 녹음 사용 중" : saved == null ? "저장된 녹음 없음" : "기기에 저장된 녹음 있음");
         if (!recordingNotice.isEmpty()) ui.note(shell.content, recordingNotice);
         if (recording) {
             ui.button(shell.content, "자동 녹음 중단 및 저장", true, () -> LectureRecording.stop(requireContext()));
             return;
         }
         if ("LIVE".equals(state)) {
-            ui.button(shell.content, "대단원 자동 녹음 시작", true, this::confirmRecording);
-            ui.note(shell.content, "소단원 이동은 계속 녹음하고, 대단원이 바뀔 때 파일을 나누어 자동 변환해요.");
+            ui.button(shell.content, "소단원 자동 녹음 시작", true, this::confirmRecording);
+            ui.note(shell.content, "소단원 이동은 계속 녹음하고, 소단원이 바뀔 때 파일을 나누어 자동 변환해요.");
         }
         if (!"ENDED".equals(state)) return;
         if (saved != null) observeUpload(saved.id);
@@ -177,7 +177,7 @@ public final class OnlineMaterialsFragment extends OnlineLearningPage {
                 .setEnabled(!importing && !uploading && !converting && !sending);
         if (importing || saved == null) return;
         if (!LectureRecordingStore.get(requireContext(), repo.uid, screen.lessonId, saved.id).optString("topicId").isEmpty()) return;
-        if (saved.startedAt == 0) ui.note(shell.content, "테스트 녹음의 원문은 대주제 미지정으로 표시돼요.");
+        if (saved.startedAt == 0) ui.note(shell.content, "테스트 녹음의 원문은 소단원 미지정으로 표시돼요.");
         boolean ready = upload != null && upload.getState() == WorkInfo.State.SUCCEEDED;
         if (!ready) {
             String label = "녹음 업로드";
@@ -220,7 +220,7 @@ public final class OnlineMaterialsFragment extends OnlineLearningPage {
 
     private void confirmRecording() {
         new MaterialAlertDialogBuilder(requireContext()).setTitle("수업 녹음을 시작할까요?")
-                .setMessage("녹음 사실을 수업 참여자에게 안내한 뒤 시작해 주세요. 대단원이 바뀌면 녹음을 자동 업로드·STT 변환하고 다음 녹음을 이어가요. 수업 종료 시 마이크를 끄고 마지막 파일만 처리해요. 연결이 끊기면 녹음을 중단하므로 다시 켜 주세요.")
+                .setMessage("녹음 사실을 수업 참여자에게 안내한 뒤 시작해 주세요. 소단원이 바뀌면 녹음을 자동 업로드·STT 변환하고 다음 녹음을 이어가요. 수업 종료 시 마이크를 끄고 마지막 파일만 처리해요. 연결이 끊기면 녹음을 중단하므로 다시 켜 주세요.")
                 .setNegativeButton("취소", null)
                 .setPositiveButton("녹음 시작", (dialog, button) -> {
                     if (ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.RECORD_AUDIO)
@@ -277,7 +277,7 @@ public final class OnlineMaterialsFragment extends OnlineLearningPage {
             if (local == null || !pendingUpload(local.optString("state")) || "READY".equals(job.optString("state"))) rows.put(id, job);
         }
         boolean polling = LectureRecording.isRecording(repo.uid, screen.lessonId);
-        if (!rows.isEmpty()) ui.section(shell.content, "녹음별 처리 상태", "완료한 원문은 대단원에 연결되어 누적돼요.");
+        if (!rows.isEmpty()) ui.section(shell.content, "녹음별 처리 상태", "완료한 원문은 소단원에 연결되어 누적돼요.");
         for (java.util.Map.Entry<String, JSONObject> row : rows.entrySet()) {
             JSONObject value = row.getValue();
             String state = value.optString("state");
@@ -298,7 +298,7 @@ public final class OnlineMaterialsFragment extends OnlineLearningPage {
                         render();
                     }).setEnabled(!sending);
                 } else if (!topic.isEmpty()) {
-                    ui.button(shell.content, "이 대단원 변환 다시 요청", false, () -> request("startLectureStt", v -> reload(),
+                    ui.button(shell.content, "이 소단원 변환 다시 요청", false, () -> request("startLectureStt", v -> reload(),
                             "recordingId", id, "topicId", topic, "startedAt", value.optLong("startedAt"),
                             "endedAt", value.optLong("endedAt"))).setEnabled(!sending);
                 }
@@ -316,7 +316,7 @@ public final class OnlineMaterialsFragment extends OnlineLearningPage {
         JSONObject part = parts.optJSONObject(partIndex);
         if (part == null) return;
         String topicId = part.optString("topicId");
-        String label = topicId.isEmpty() ? "대주제 미지정" : topicTitle(topicId);
+        String label = topicId.isEmpty() ? "소단원 미지정" : topicTitle(topicId);
         ui.section(shell.content, teacher ? "전체 원문 검토" : "공개 전체 원문",
                 (partIndex + 1) + " / " + parts.length() + " · " + label + " · "
                         + elapsed(part.optLong("startMs")) + "–" + elapsed(part.optLong("endMs")));
@@ -325,7 +325,7 @@ public final class OnlineMaterialsFragment extends OnlineLearningPage {
                 .setEnabled(partIndex > 0);
         ui.button(shell.content, "다음 원문 구간", false, () -> { partIndex++; render(); })
                 .setEnabled(partIndex + 1 < parts.length());
-        ui.button(shell.content, "대주제로 이동", false, () -> chooseTopic(true, id -> {
+        ui.button(shell.content, "소단원으로 이동", false, () -> chooseTopic(true, id -> {
             for (int i = 0; i < parts.length(); i++) {
                 JSONObject candidate = parts.optJSONObject(i);
                 if (candidate != null && id.equals(candidate.optString("topicId"))) {
@@ -334,7 +334,7 @@ public final class OnlineMaterialsFragment extends OnlineLearningPage {
                     return;
                 }
             }
-            error("이 대주제에 연결된 원문이 없어요.");
+            error("이 소단원에 연결된 원문이 없어요.");
         }));
         if (!teacher) return;
         ui.button(shell.content, "이 구간 수정", false, () -> editPart(material, part)).setEnabled(!sending);
@@ -358,10 +358,10 @@ public final class OnlineMaterialsFragment extends OnlineLearningPage {
         LinearLayout fields = editorContent();
         String[] topic = { part.optString("topicId") };
         MaterialButton button = ui.button(fields,
-                topic[0].isEmpty() ? "대주제 미지정" : topicTitle(topic[0]), false, () -> {});
+                topic[0].isEmpty() ? "소단원 미지정" : topicTitle(topic[0]), false, () -> {});
         button.setOnClickListener(view -> chooseTopic(true, id -> {
             topic[0] = id;
-            button.setText(id.isEmpty() ? "대주제 미지정" : topicTitle(id));
+            button.setText(id.isEmpty() ? "소단원 미지정" : topicTitle(id));
         }));
         EditText text = ui.field(fields, "원문", part.optString("text"), true);
         text.setFilters(new InputFilter[] { new InputFilter.LengthFilter(8000) });
@@ -374,12 +374,12 @@ public final class OnlineMaterialsFragment extends OnlineLearningPage {
     }
 
     private void showNotes(boolean teacher, JSONArray notes) {
-        ui.section(shell.content, "대주제별 요약과 보충 설명", teacher ? "AI 초안을 검토한 뒤 학생에게 공개할 수 있어요." : "");
+        ui.section(shell.content, "소단원별 요약과 보충 설명", teacher ? "AI 초안을 검토한 뒤 학생에게 공개할 수 있어요." : "");
         if (teacher) {
-            ui.button(shell.content, "대주제 자료 편집", false, () -> chooseTopic(false, id -> editNote(id, notes)))
+            ui.button(shell.content, "소단원 자료 편집", false, () -> chooseTopic(false, id -> editNote(id, notes)))
                     .setEnabled(!sending);
         }
-        if (notes == null || notes.length() == 0) ui.note(shell.content, "등록된 대주제 자료가 없어요.");
+        if (notes == null || notes.length() == 0) ui.note(shell.content, "등록된 소단원 자료가 없어요.");
         else for (int i = 0; i < notes.length(); i++) {
             JSONObject note = notes.optJSONObject(i);
             if (note == null) continue;
@@ -398,7 +398,7 @@ public final class OnlineMaterialsFragment extends OnlineLearningPage {
         JSONObject note = find(notes, "topicId", topicId);
         LinearLayout fields = editorContent();
         EditText summary = ui.field(fields, "요약", note.optString("summary"), true);
-        MaterialButton summarize = ui.button(fields, "이 대주제 AI 요약", false, () -> {});
+        MaterialButton summarize = ui.button(fields, "이 소단원 AI 요약", false, () -> {});
         summarize.setOnClickListener(view -> aiText(view, summary, "mode", "summary", "topicId", topicId));
         EditText supplement = ui.field(fields, "보충 설명", note.optString("supplement"), true);
         MaterialButton supplementAi = ui.button(fields, "AI 보충 설명 초안", false, () -> {});

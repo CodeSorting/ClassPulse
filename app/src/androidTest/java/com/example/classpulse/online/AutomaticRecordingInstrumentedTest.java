@@ -93,7 +93,8 @@ public class AutomaticRecordingInstrumentedTest {
                 "topics", new JSONArray().put(OnlineJson.values("id", first, "title", "대단원 1"))
                         .put(OnlineJson.values("id", child1, "title", "소단원 1", "parentTopicId", first))
                         .put(OnlineJson.values("id", child2, "title", "소단원 2", "parentTopicId", first))
-                        .put(OnlineJson.values("id", second, "title", "대단원 2"))));
+                        .put(OnlineJson.values("id", first + "_next", "title", "대단원 2"))
+                        .put(OnlineJson.values("id", second, "title", "소단원 2-1", "parentTopicId", first + "_next"))));
         progress("START");
         previous = OnlineServices.testFactory;
         previousRole = context.getSharedPreferences("local_demo", 0).getString("role", null);
@@ -127,23 +128,22 @@ public class AutomaticRecordingInstrumentedTest {
         // Keep the named app alive until in-flight cancelled workers have released their tasks.
     }
 
-    @Test public void rotatesOnlyAcrossMajorUnitsAndUploadsEveryFileBeforeClassEnds() throws Exception {
+    @Test public void rotatesAcrossEverySubtopicAndUploadsEveryFileBeforeClassEnds() throws Exception {
         start();
         String initial = context.getSharedPreferences("lecture_recordings", 0).getString(uid + "/" + sid + "/pending", "");
         progress("COMPLETE_NEXT");
-        Thread.sleep(1000);
-        assertTrue(LectureRecording.microphoneActive());
-        assertTrue(files().isEmpty());
-        assertEquals(initial, context.getSharedPreferences("lecture_recordings", 0).getString(uid + "/" + sid + "/pending", ""));
-        JSONObject next = progress("COMPLETE_NEXT");
         await(() -> files().size() == 1 && LectureRecording.microphoneActive());
-        assertEquals(first, files().get(0).optString("topicId"));
+        assertEquals(child1, files().get(0).optString("topicId"));
+        Thread.sleep(1800);
+        JSONObject next = progress("COMPLETE_NEXT");
+        await(() -> files().size() == 2 && LectureRecording.microphoneActive());
+        assertEquals(child2, files().get(1).optString("topicId"));
         main(() -> LectureRecording.progress(uid, sid, next)); // Duplicate ACK must not rotate twice.
         Thread.sleep(1800);
-        assertEquals(1, files().size());
+        assertEquals(2, files().size());
         main(() -> LectureRecording.stop(context));
         assertFalse(LectureRecording.microphoneActive());
-        assertEquals(2, files().size());
+        assertEquals(3, files().size());
         main(() -> LectureRecording.progress(uid, sid, next));
         assertFalse(LectureRecording.microphoneActive());
         progress("END");
@@ -154,7 +154,7 @@ public class AutomaticRecordingInstrumentedTest {
             assertTrue(Tasks.await(FirebaseStorage.getInstance(app).getReference()
                     .child("lecture-recordings/" + sid + "/" + uid + "/" + id + ".m4a").getMetadata(), 20, TimeUnit.SECONDS).getSizeBytes() > 0);
         }
-        assertEquals(second, files().get(1).optString("topicId"));
+        assertEquals(second, files().get(2).optString("topicId"));
         assertFalse(LectureRecording.isRecording(uid, sid));
     }
 

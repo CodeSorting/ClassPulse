@@ -79,7 +79,7 @@ public final class OnlineQuizzesFragment extends OnlineLearningPage {
         }
         boolean teacher = owner();
         shell.roleLabel.setText(teacher ? "교수자" : "학생");
-        ui.heading(shell.content, lesson.optString("title"), teacher ? "대주제별 문제 작성과 공개" : "대주제별 복습과 풀이 기록");
+        ui.heading(shell.content, lesson.optString("title"), teacher ? "소단원별 문제 작성과 공개" : "소단원별 복습과 풀이 기록");
         if (content == null) {
             ui.button(shell.content, loading ? "불러오는 중…" : "퀴즈 새로고침", false, this::reload).setEnabled(!loading);
             return;
@@ -94,7 +94,7 @@ public final class OnlineQuizzesFragment extends OnlineLearningPage {
     }
 
     private void showTeacherList() {
-        ui.button(shell.content, "대주제 선택 · 퀴즈 작성", true, () -> chooseTopic(false, this::editTopic));
+        ui.button(shell.content, "소단원 선택 · 퀴즈 작성", true, () -> chooseTopic(false, this::editTopic));
         JSONArray drafts = content.optJSONArray("drafts");
         if (drafts == null) return;
         for (int i = 0; i < drafts.length(); i++) {

@@ -41,8 +41,8 @@ async function fixture(providers = {}) {
     const batch = db.batch();
     batch.set(session, { status: "ENDED", ownerUid: teacher, deletedAt: null });
     batch.set(session.collection("members").doc(student), { state: "ACTIVE" });
-    batch.set(session.collection("topics").doc(topic), { title: "조건부 확률", deletedAt: null });
-    batch.set(session.collection("topics").doc(nextTopic), { title: "표본공간", deletedAt: null });
+    batch.set(session.collection("topics").doc(topic), { title: "조건부 확률", parentTopicId: "group", deletedAt: null });
+    batch.set(session.collection("topics").doc(nextTopic), { title: "표본공간", parentTopicId: "group", deletedAt: null });
     batch.set(session.collection("visits").doc(randomUUID()), {
         topicId: topic, startedAt: Timestamp.fromMillis(startedAt), endedAt: Timestamp.fromMillis(startedAt + 8000)
     });
@@ -185,7 +185,7 @@ test("only the teacher can create and inspect the immutable raw recording", asyn
     await assertFails(uploadBytes(teacherFile, bytes, { contentType: "audio/mp4" }));
 });
 
-test("live major-unit jobs are independent, idempotent, and merge out-of-order results without losing edits", async () => {
+test("live subtopic jobs are independent, idempotent, and merge out-of-order results without losing edits", async () => {
     const sent = [];
     let aiInput;
     const f = await fixture({ startRecording: r => sent.push(r), generateDraft: (mode, input) => {
@@ -226,7 +226,7 @@ test("unit validation, failed jobs, and post-class final chunks cannot erase exi
     const chunk = { recordingId: randomUUID(), topicId: f.topic, startedAt: Date.now() - 10000, endedAt: Date.now() - 1000 };
     await assert.rejects(f.start(), { reason: "LESSON_NOT_ENDED" });
     await assert.rejects(f.run(f.teacher, "startLectureStt", { ...chunk, endedAt: chunk.startedAt }), { reason: "INVALID_RECORDING_TIME" });
-    await f.session.collection("topics").doc(f.nextTopic).update({ parentTopicId: f.topic });
+    await f.session.collection("topics").doc(f.nextTopic).update({ parentTopicId: null });
     await assert.rejects(f.run(f.teacher, "startLectureStt", { ...chunk, topicId: f.nextTopic }), { reason: "INVALID_TOPIC" });
     await f.run(f.teacher, "startLectureStt", chunk);
     await f.service.acceptLectureResult({ result: "SUCCEEDED", progress: 100, text: "보존할 원문", segments: [],

@@ -62,7 +62,7 @@ function createLearningService({ db, access, command, clock, id, text, integer, 
 
     async function topicFor(tx, ref, topicId) {
         const topic = (await tx.get(ref.collection("topics").doc(id(topicId)))).data();
-        if (!topic || topic.deletedAt) fail("INVALID_TOPIC", "이 수업의 대주제를 선택해 주세요.");
+        if (!topic || topic.deletedAt || !topic.parentTopicId) fail("INVALID_TOPIC", "이 수업의 소단원을 선택해 주세요.");
         return topic;
     }
 
@@ -115,7 +115,7 @@ function createLearningService({ db, access, command, clock, id, text, integer, 
             fail("INVALID_RECORDING_TIME", "녹음 시작 시간을 확인해 주세요.", "invalid-argument");
         }
         if (topicId && (startedAt === 0 || endedAt <= startedAt || endedAt > clock() + 5 * 60 * 1000)) {
-            fail("INVALID_RECORDING_TIME", "종료된 대단원 녹음의 시간을 확인해 주세요.", "invalid-argument");
+            fail("INVALID_RECORDING_TIME", "종료된 소단원 녹음의 시간을 확인해 주세요.", "invalid-argument");
         }
         if (!providers.startRecording) fail("CONFIGURATION", "녹음 변환 서버 설정을 확인해 주세요.");
         const attempt = randomUUID();
@@ -123,11 +123,9 @@ function createLearningService({ db, access, command, clock, id, text, integer, 
         const callback = db.collection("clovaCallbacks").doc(attempt);
         const reservation = await checked(uid, p, true, async (tx, { ref, s }) => {
             if (s.status !== "ENDED" && !(s.status === "LIVE" && topicId)) {
-                fail("LESSON_NOT_ENDED", "수업 중에는 종료된 대단원 녹음만 변환할 수 있어요.");
+                fail("LESSON_NOT_ENDED", "수업 중에는 종료된 소단원 녹음만 변환할 수 있어요.");
             }
-            if (topicId && (await topicFor(tx, ref, topicId)).parentTopicId) {
-                fail("INVALID_TOPIC", "녹음을 연결할 대단원을 선택해 주세요.");
-            }
+            if (topicId) await topicFor(tx, ref, topicId);
             const job = jobRef(ref, recordingId);
             const existing = (await tx.get(job)).data();
             const legacy = (await tx.get(jobRef(ref))).data();
