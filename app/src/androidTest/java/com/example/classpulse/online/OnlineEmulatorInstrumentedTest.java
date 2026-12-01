@@ -174,6 +174,16 @@ public class OnlineEmulatorInstrumentedTest {
         return OnlineJson.values("sid", sid, "first", t1, "second", t2, "result", result);
     }
 
+    private JSONObject createReview(Client teacher) throws Exception {
+        String sid = OnlineJson.id(), major = OnlineJson.id(), first = OnlineJson.id(), second = OnlineJson.id();
+        JSONObject result = mutate(teacher, "createSession", OnlineJson.values(
+                "sessionId", sid, "title", "온라인 통계학 수업", "description", "", "topics",
+                new JSONArray().put(OnlineJson.values("id", major, "title", "확률 기초"))
+                        .put(OnlineJson.values("id", first, "title", "조건부확률", "parentTopicId", major))
+                        .put(OnlineJson.values("id", second, "title", "베이즈 정리", "parentTopicId", major))));
+        return OnlineJson.values("sid", sid, "major", major, "first", first, "second", second, "result", result);
+    }
+
     private void join(Client teacher, Client student, String sid) throws Exception {
         mutate(teacher, "issueInvite", OnlineJson.values("sessionId", sid));
         JSONObject inv = call(teacher, "getInvite", OnlineJson.values("sessionId", sid)),
@@ -979,7 +989,18 @@ public class OnlineEmulatorInstrumentedTest {
 
         scenario.onActivity(a -> a.navigate("online_records", ScreenContext.empty().forLesson(sid)));
         await(() -> hasTextInHierarchy(text));
-        onView(withContentDescription("질문 초안 더보기: " + text)).perform(scrollTo(), click());
+        clickStableText(text);
+        await(() -> hasText("질문 제출"));
+        assertEquals(savedId, currentQuestionId());
+        onView(withContentDescription("질문 내용 · 1,000자 이내"))
+                .perform(scrollTo(), replaceText(text + " 수정 완료"), closeSoftKeyboard());
+        onView(withId(R.id.back_button)).perform(click());
+        await(() -> {
+            OnlineDatabase.Draft row = student.db.store().draft(sid, "QUESTION_DRAFT", savedId);
+            return row != null && !row.dirty && row.text.equals(text + " 수정 완료");
+        });
+        await(() -> hasTextInHierarchy(text + " 수정 완료"));
+        onView(withContentDescription("질문 초안 더보기: " + text + " 수정 완료")).perform(scrollTo(), click());
         onView(withText("초안 삭제")).perform(click());
         onView(withText("삭제")).inRoot(androidx.test.espresso.matcher.RootMatchers.isDialog()).perform(click());
         await(() -> "DELETED".equals(student.db.store().draft(sid, "QUESTION_DRAFT", savedId).state));
@@ -1039,7 +1060,7 @@ public class OnlineEmulatorInstrumentedTest {
     @Test
     public void studentOpensPublishedQuizAndSubmitsForServerGrading() throws Exception {
         Client teacher = client(), student = client();
-        JSONObject fixture = create(teacher);
+        JSONObject fixture = createReview(teacher);
         String sid = fixture.optString("sid");
         join(teacher, student, sid);
         mutate(teacher, "changeProgress", OnlineJson.values(
@@ -1066,10 +1087,11 @@ public class OnlineEmulatorInstrumentedTest {
         scenario.onActivity(a -> a.openOnline("online_home"));
         scenario.onActivity(a -> a.navigate("online_session", ScreenContext.empty().forLesson(sid)));
         await(() -> cached(student, sid).optString("status").equals("ENDED"));
-        onView(withText("복습 퀴즈 풀기")).perform(scrollTo(), click());
-        await(() -> hasText("확률 복습 테스트 · 풀기"));
+        clickStableText("복습 퀴즈 풀기");
+        try { await(() -> hasTextInHierarchy("확률 복습 테스트 · 풀기")); }
+        catch (AssertionError failure) { capture("quiz-list-open-timeout"); throw failure; }
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
-        onView(withText("확률 복습 테스트 · 풀기")).perform(scrollTo(), click());
+        clickStableText("확률 복습 테스트 · 풀기");
         try {
             await(() -> hasText("가능한 결과 수는?"));
         } catch (AssertionError error) {
@@ -1088,7 +1110,7 @@ public class OnlineEmulatorInstrumentedTest {
     @Test
     public void endedTeacherKeepsRecordingSummaryAndQuizOnSeparatePages() throws Exception {
         Client teacher = client();
-        JSONObject fixture = create(teacher);
+        JSONObject fixture = createReview(teacher);
         String sid = fixture.optString("sid");
         mutate(teacher, "changeProgress", OnlineJson.values(
                 "sessionId", sid, "action", "START", "expectedProgressVersion", 0));
@@ -1097,23 +1119,23 @@ public class OnlineEmulatorInstrumentedTest {
         showSession(teacher, sid);
         await(() -> hasText("1. 녹음·전체 원문 검토"));
         onView(withText("1. 녹음·전체 원문 검토")).perform(scrollTo(), click());
-        await(() -> hasText("대단원 자동 녹음"));
-        onView(withText("대주제 자료 편집")).check(doesNotExist());
+        await(() -> hasText("소단원 자동 녹음"));
+        onView(withText("소단원 자료 편집")).check(doesNotExist());
         onView(withText("다음 단계: 복습 퀴즈 만들기")).check(doesNotExist());
         androidx.test.espresso.Espresso.pressBack();
-        await(() -> hasText("2. 대주제별 요약·보충 설명"));
-        onView(withText("2. 대주제별 요약·보충 설명")).perform(scrollTo(), click());
-        await(() -> hasText("대주제 자료 편집"));
-        onView(withText("대단원 자동 녹음")).check(doesNotExist());
+        await(() -> hasText("2. 소단원별 요약·보충 설명"));
+        onView(withText("2. 소단원별 요약·보충 설명")).perform(scrollTo(), click());
+        await(() -> hasText("소단원 자료 편집"));
+        onView(withText("소단원 자동 녹음")).check(doesNotExist());
         onView(withText("녹음별 처리 상태")).check(doesNotExist());
         onView(withText("다음 단계: 복습 퀴즈 만들기")).perform(scrollTo(), click());
-        await(() -> hasText("대주제 선택 · 퀴즈 작성"));
+        await(() -> hasText("소단원 선택 · 퀴즈 작성"));
     }
 
     @Test
     public void studentReadsPublishedSummaryAndSupplementDirectlyOnThePage() throws Exception {
         Client teacher = client(), student = client();
-        JSONObject fixture = create(teacher);
+        JSONObject fixture = createReview(teacher);
         String sid = fixture.optString("sid");
         join(teacher, student, sid);
         mutate(teacher, "changeProgress", OnlineJson.values(
@@ -1125,9 +1147,9 @@ public class OnlineEmulatorInstrumentedTest {
                 "summary", "확률은 가능한 결과와 사건을 비교해요.",
                 "supplement", "분모에 어떤 사건이 들어가는지 먼저 확인해요.", "publish", true));
         showSession(student, sid);
-        await(() -> hasText("대주제별 요약·보충 설명"));
+        await(() -> hasText("소단원별 요약·보충 설명"));
         onView(withText("질문할 순간 표시")).check(doesNotExist());
-        onView(withText("대주제별 요약·보충 설명")).perform(scrollTo(), click());
+        onView(withText("소단원별 요약·보충 설명")).perform(scrollTo(), click());
         await(() -> hasText("요약\n확률은 가능한 결과와 사건을 비교해요."));
         onView(withText("교수 보충 설명\n분모에 어떤 사건이 들어가는지 먼저 확인해요."))
                 .perform(scrollTo()).check(matches(isDisplayed()));
@@ -1580,7 +1602,7 @@ public class OnlineEmulatorInstrumentedTest {
     @Test
     public void studentDownloadsPublishedReviewWithRealApisAndUpdatesVersions() throws Exception {
         Client teacher = client(), student = client();
-        JSONObject fixture = create(teacher);
+        JSONObject fixture = createReview(teacher);
         String sid = fixture.optString("sid"), topic = fixture.optString("first");
         join(teacher, student, sid);
         mutate(teacher, "changeProgress", OnlineJson.values("sessionId", sid, "action", "START", "expectedProgressVersion", 0));
@@ -1624,7 +1646,7 @@ public class OnlineEmulatorInstrumentedTest {
     @Test
     public void teacherInspectsAnonymousQuizAnswersRetakesAndVersions() throws Exception {
         Client teacher = client(), student = client();
-        JSONObject fixture = create(teacher);
+        JSONObject fixture = createReview(teacher);
         String sid = fixture.optString("sid"), topic = fixture.optString("first");
         join(teacher, student, sid);
         mutate(teacher, "changeProgress", OnlineJson.values(
@@ -1670,7 +1692,44 @@ public class OnlineEmulatorInstrumentedTest {
         onView(withText("버전 1")).perform(click());
         await(() -> hasTextInHierarchy("불러온 제출 2건"));
         androidx.test.espresso.Espresso.pressBack();
-        await(() -> hasTextInHierarchy("대주제 선택 · 퀴즈 작성"));
+        await(() -> hasTextInHierarchy("소단원 선택 · 퀴즈 작성"));
     }
+
+    @Test
+    public void professorSavesPrivateAnswerThenPublishesFromTheNativeScreen() throws Exception {
+        Client teacher = client(), student = client();
+        JSONObject fixture = create(teacher);
+        String sid = fixture.optString("sid"), topic = fixture.optString("first"), qid = OnlineJson.id();
+        join(teacher, student, sid);
+        mutate(teacher, "changeProgress", OnlineJson.values("sessionId", sid, "action", "START", "expectedProgressVersion", 0));
+        mutate(student, "submitQuestion", OnlineJson.values("sessionId", sid, "topicId", topic, "id", qid, "text", "분모가 궁금해요", "baseRevision", 0));
+        watchers.add(student.repo.watchLesson(sid));
+        showSession(teacher, sid);
+        await(() -> teacher.db.store().document(sid, "QUESTION", qid) != null);
+        scenario.onActivity(a -> a.navigate("online_question", ScreenContext.empty().forLesson(sid).withQuestion(qid)));
+        await(() -> hasText("교수 초안 서버 저장"));
+        onView(withContentDescription("교수 답변 원고"))
+                .perform(scrollTo(), replaceText("공개 전 교수 원고"), closeSoftKeyboard());
+        onView(withText("교수 초안 서버 저장")).perform(click());
+        await(() -> {
+            OnlineDatabase.Draft row = teacher.db.store().draft(sid, "ANSWER_DRAFT", qid);
+            return row != null && !row.dirty && row.serverRevision == 1;
+        });
+        assertNull(student.db.store().document(sid, "ANSWER_DRAFT", "answer_" + qid));
+        await(() -> student.db.store().document(sid, "QUESTION", qid) != null);
+        assertEquals(0, OnlineJson.object(student.db.store().document(sid, "QUESTION", qid).json).optInt("answerVersion"));
+        onView(withContentDescription("교수 답변 원고"))
+                .perform(scrollTo(), replaceText("검토한 공개 답변입니다."), closeSoftKeyboard());
+        onView(withText("답변 공개")).perform(click());
+        await(() -> {
+            OnlineDatabase.Document row = student.db.store().document(sid, "QUESTION", qid);
+            return row != null && OnlineJson.object(row.json).optInt("answerVersion") == 1;
+        });
+        assertEquals("검토한 공개 답변입니다.", OnlineJson.object(student.db.store().document(sid, "QUESTION", qid).json).optString("answer"));
+        assertNull(student.db.store().document(sid, "ANSWER_DRAFT", "answer_" + qid));
+        scenario.recreate();
+        await(() -> hasText("검토한 공개 답변입니다."));
+    }
+
 
 }

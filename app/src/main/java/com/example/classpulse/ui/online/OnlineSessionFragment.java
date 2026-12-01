@@ -157,8 +157,8 @@ public final class OnlineSessionFragment extends OnlineFragment {
                 ui.button(shell.content, "링크·코드로 초대", false, () -> open("online_invite"));
             if ("LIVE".equals(s.optString("status"))) {
                 ui.note(shell.content, LectureRecording.isRecording(repo.uid, screen.lessonId)
-                        ? "대단원 자동 녹음 사용 중 · 대단원 전환 시 업로드·STT, 수업 종료 시 마이크가 꺼져요."
-                        : "녹음·수업 자료에서 자동 녹음을 한 번 켜면 다음 대단원도 이어서 녹음해요.");
+                        ? "소단원 자동 녹음 사용 중 · 소단원 전환 시 업로드·STT, 수업 종료 시 마이크가 꺼져요."
+                        : "녹음·수업 자료에서 자동 녹음을 한 번 켜면 다음 소단원도 이어서 녹음해요.");
                 if (!recordingNotice.isEmpty()) ui.note(shell.content, recordingNotice);
                 if (!p.isNull("currentVisitId") && !p.optString("currentVisitId").isEmpty()) {
                     String nextLabel = !p.isNull("resumeTopicId") && !p.optString("resumeTopicId").isEmpty()
@@ -184,7 +184,7 @@ public final class OnlineSessionFragment extends OnlineFragment {
                         () ->
                                 new MaterialAlertDialogBuilder(requireContext())
                                         .setTitle("수업을 종료할까요?")
-                                        .setMessage("녹음은 즉시 멈추고 마지막 대단원은 자동 업로드·변환해요. 종료 후에도 질문과 답변은 이어갈 수 있어요.")
+                                        .setMessage("녹음은 즉시 멈추고 마지막 소단원은 자동 업로드·변환해요. 종료 후에도 질문과 답변은 이어갈 수 있어요.")
                                         .setNegativeButton("계속 수업", null)
                                         .setPositiveButton("종료", (d, w) -> progress("END", null))
                                         .show()).setEnabled(!busy);
@@ -373,7 +373,7 @@ public final class OnlineSessionFragment extends OnlineFragment {
                     "한 단계씩 끝내면 다음 단계 화면으로 넘어가요.");
             ui.card(shell.content, "1. 녹음·전체 원문 검토", "녹음 업로드, STT 변환, 오인식 수정 후 원문을 공개해요.",
                     "1단계", () -> open("online_material"));
-            ui.card(shell.content, "2. 대주제별 요약·보충 설명", "원문을 공개한 뒤 대주제마다 요약과 보충 설명을 공개해요.",
+            ui.card(shell.content, "2. 소단원별 요약·보충 설명", "원문을 공개한 뒤 소단원마다 요약과 보충 설명을 공개해요.",
                     "2단계", () -> open("online_summary"));
             ui.card(shell.content, "3. 복습 퀴즈 만들기", "직접 쓰거나 AI 초안으로 문제를 만들어 공개해요.",
                     "3단계", () -> open("online_quizzes"));
@@ -388,7 +388,7 @@ public final class OnlineSessionFragment extends OnlineFragment {
                 .setEnabled(!savingReview);
         ui.card(shell.content, "전체 강의 원문", "수업 처음부터 끝까지 구간별로 읽어요.",
                 "원문", () -> open("online_transcript"));
-        ui.card(shell.content, "대주제별 요약·보충 설명", "핵심만 빠르게 다시 봐요.",
+        ui.card(shell.content, "소단원별 요약·보충 설명", "핵심만 빠르게 다시 봐요.",
                 "요약", () -> open("online_summary"));
         ui.card(shell.content, "복습 퀴즈 풀기", "내 속도로 풀고 해설을 확인해요.",
                 "퀴즈", () -> open("online_quizzes"));

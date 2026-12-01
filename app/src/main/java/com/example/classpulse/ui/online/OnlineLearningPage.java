@@ -201,17 +201,19 @@ abstract class OnlineLearningPage extends OnlineFragment {
         List<String> names = new ArrayList<>();
         if (includeUnassigned) {
             ids.add("");
-            names.add("대주제 미지정");
+            names.add("소단원 미지정");
         }
         topics().forEach(topic -> {
+            JSONObject value = com.example.classpulse.online.OnlineJson.object(topic.json);
+            if (value.isNull("parentTopicId") || value.optString("parentTopicId").isEmpty()) return;
             ids.add(topic.id);
             names.add(topicTitle(topic.id));
         });
         if (ids.isEmpty()) {
-            error("대주제를 불러오고 있어요.");
+            error("소단원을 불러오고 있어요.");
             return;
         }
-        new MaterialAlertDialogBuilder(requireContext()).setTitle("주제 선택")
+        new MaterialAlertDialogBuilder(requireContext()).setTitle("소단원 선택")
                 .setItems(names.toArray(new String[0]), (dialog, index) -> selected.accept(ids.get(index)))
                 .setNegativeButton("취소", null)
                 .show();

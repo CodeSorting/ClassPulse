@@ -35,14 +35,15 @@ after(async () => {
 
 async function fixture(providers = {}) {
     const sid = randomUUID(), teacher = randomUUID(), student = randomUUID(), stranger = randomUUID();
-    const topic = randomUUID(), nextTopic = randomUUID(), recordingId = randomUUID();
+    const major = randomUUID(), topic = randomUUID(), nextTopic = randomUUID(), recordingId = randomUUID();
     const startedAt = Date.now() - 60000;
     const session = db.doc(`sessions/${sid}`);
     const batch = db.batch();
     batch.set(session, { status: "ENDED", ownerUid: teacher, deletedAt: null });
     batch.set(session.collection("members").doc(student), { state: "ACTIVE" });
-    batch.set(session.collection("topics").doc(topic), { title: "조건부 확률", deletedAt: null });
-    batch.set(session.collection("topics").doc(nextTopic), { title: "표본공간", deletedAt: null });
+    batch.set(session.collection("topics").doc(major), { title: "확률 기초", parentTopicId: null, deletedAt: null });
+    batch.set(session.collection("topics").doc(topic), { title: "조건부 확률", parentTopicId: major, deletedAt: null });
+    batch.set(session.collection("topics").doc(nextTopic), { title: "표본공간", parentTopicId: major, deletedAt: null });
     batch.set(session.collection("visits").doc(randomUUID()), {
         topicId: topic, startedAt: Timestamp.fromMillis(startedAt), endedAt: Timestamp.fromMillis(startedAt + 8000)
     });
@@ -72,7 +73,7 @@ async function fixture(providers = {}) {
         segments: [{ start: 100, end: 3000, text: "첫 주제" }, { start: 9000, end: 9500, text: "두 번째 주제" }],
         params: { userdata: sent.userdata }
     });
-    return { sid, teacher, student, stranger, topic, nextTopic, recordingId, session, service, run,
+    return { sid, teacher, student, stranger, major, topic, nextTopic, recordingId, session, service, run,
         mutate, start, callback, sent: () => sent, launches: () => launches };
 }
 
@@ -185,7 +186,7 @@ test("only the teacher can create and inspect the immutable raw recording", asyn
     await assertFails(uploadBytes(teacherFile, bytes, { contentType: "audio/mp4" }));
 });
 
-test("live major-unit jobs are independent, idempotent, and merge out-of-order results without losing edits", async () => {
+test("live subtopic jobs are independent, idempotent, and merge out-of-order results without losing edits", async () => {
     const sent = [];
     let aiInput;
     const f = await fixture({ startRecording: r => sent.push(r), generateDraft: (mode, input) => {
@@ -226,7 +227,7 @@ test("unit validation, failed jobs, and post-class final chunks cannot erase exi
     const chunk = { recordingId: randomUUID(), topicId: f.topic, startedAt: Date.now() - 10000, endedAt: Date.now() - 1000 };
     await assert.rejects(f.start(), { reason: "LESSON_NOT_ENDED" });
     await assert.rejects(f.run(f.teacher, "startLectureStt", { ...chunk, endedAt: chunk.startedAt }), { reason: "INVALID_RECORDING_TIME" });
-    await f.session.collection("topics").doc(f.nextTopic).update({ parentTopicId: f.topic });
+    await f.session.collection("topics").doc(f.nextTopic).update({ parentTopicId: null });
     await assert.rejects(f.run(f.teacher, "startLectureStt", { ...chunk, topicId: f.nextTopic }), { reason: "INVALID_TOPIC" });
     await f.run(f.teacher, "startLectureStt", chunk);
     await f.service.acceptLectureResult({ result: "SUCCEEDED", progress: 100, text: "보존할 원문", segments: [],
@@ -365,4 +366,64 @@ test("legacy attempts import once, paginate without duplicates at tied timestamp
     assert.equal((await root.collection("versions/1/submissions").count().get()).data().count, 46);
     for (const payload of [{ cursor: "bad" }, { cursor: "0".repeat(64) }, { version: 0 }, { version: 2 }])
         await assert.rejects(f.run(f.teacher, "getAnonymousQuizResponses", { quizId: f.topic, ...payload }));
+});
+
+
+test("AI answers use the question major and its child sources without changing or publishing an answer", async () => {
+    let generated;
+    const f = await fixture({ generateDraft: (mode, input) => {
+        generated = { mode, input }; return { text: "교수 검토용 답변" };
+    } });
+    await f.session.collection("topics").doc(f.major).set({ title: "확률 기초", parentTopicId: null, deletedAt: null });
+    const other = randomUUID();
+    await f.session.collection("topics").doc(other).set({ title: "다른 대주제", parentTopicId: null, deletedAt: null });
+    await f.start();
+    await f.service.acceptLectureResult(f.callback());
+    const material = await f.run(f.teacher, "getLectureMaterial");
+    await f.session.collection("materialDrafts").doc("lecture").collection("revisions")
+        .doc(material.material.sourceId).collection("parts").doc("0002")
+        .set({ id: "0002", topicId: other, text: "다른 대주제의 비관련 원문" });
+    await f.session.collection("learningNoteDrafts").doc(f.topic)
+        .set({ topicId: f.topic, summary: "첫 소주제 요약", supplement: "첫 소주제 보충" });
+    await f.session.collection("learningNoteDrafts").doc(f.nextTopic)
+        .set({ topicId: f.nextTopic, summary: "둘째 소주제 요약", supplement: "둘째 소주제 보충" });
+    await f.session.collection("learningNoteDrafts").doc(other)
+        .set({ topicId: other, summary: "포함하면 안 되는 요약" });
+    const questionId = randomUUID();
+    const question = f.session.collection("questions").doc(questionId);
+    await question.set({ topicId: f.major, text: "두 소주제의 차이는 무엇인가요?", status: "SUBMITTED",
+        authorUid: f.student, answerVersion: 0, deletedAt: null });
+    const result = await f.run(f.teacher, "generateLearningDraft", { mode: "answer", questionId, topicId: other });
+    assert.equal(result.text, "교수 검토용 답변");
+    assert.equal(generated.mode, "answer");
+    assert.equal(generated.input.topic, "확률 기초");
+    assert.equal(generated.input.question, "두 소주제의 차이는 무엇인가요?");
+    assert.equal(generated.input.transcript, "첫 주제\n두 번째 주제");
+    assert.match(generated.input.summary, /첫 소주제 요약/);
+    assert.match(generated.input.summary, /둘째 소주제 요약/);
+    assert.doesNotMatch(generated.input.summary, /포함하면 안/);
+    assert.match(generated.input.supplement, /첫 소주제 보충/);
+    assert.match(generated.input.supplement, /둘째 소주제 보충/);
+    assert.equal((await question.get()).data().answerVersion, 0);
+    assert.equal((await f.session.collection("publicQna").get()).size, 0);
+    await assert.rejects(f.run(f.student, "generateLearningDraft", { mode: "answer", questionId }), { reason: "OWNER_REQUIRED" });
+    await question.update({ deletedAt: Timestamp.now() });
+    await assert.rejects(f.run(f.teacher, "generateLearningDraft", { mode: "answer", questionId }), { reason: "NOT_FOUND" });
+});
+
+test("AI child answers stay scoped while summaries and quizzes still require a child topic", async () => {
+    let generated;
+    const f = await fixture({ generateDraft: (mode, input) => {
+        generated = input; return { text: "소주제 답변" };
+    } });
+    await f.session.collection("topics").doc(f.major).set({ title: "대주제", parentTopicId: null, deletedAt: null });
+    await f.start();
+    await f.service.acceptLectureResult(f.callback());
+    const questionId = randomUUID();
+    await f.session.collection("questions").doc(questionId).set({ topicId: f.topic, text: "첫 소주제 질문", deletedAt: null });
+    assert.equal((await f.run(f.teacher, "generateLearningDraft", { mode: "answer", questionId })).text, "소주제 답변");
+    assert.equal(generated.transcript, "첫 주제");
+    for (const mode of ["summary", "supplement", "quiz"]) {
+        await assert.rejects(f.run(f.teacher, "generateLearningDraft", { mode, topicId: f.major }), { reason: "INVALID_TOPIC" });
+    }
 });

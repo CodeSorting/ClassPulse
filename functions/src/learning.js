@@ -61,9 +61,9 @@ function createLearningService({ db, access, command, clock, id, text, integer, 
         }
     }
 
-    async function topicFor(tx, ref, topicId) {
+    async function topicFor(tx, ref, topicId, allowMajor = false) {
         const topic = (await tx.get(ref.collection("topics").doc(id(topicId)))).data();
-        if (!topic || topic.deletedAt) fail("INVALID_TOPIC", "이 수업의 대주제를 선택해 주세요.");
+        if (!topic || topic.deletedAt || !allowMajor && !topic.parentTopicId) fail("INVALID_TOPIC", "이 수업의 소단원을 선택해 주세요.");
         return topic;
     }
 
@@ -116,7 +116,7 @@ function createLearningService({ db, access, command, clock, id, text, integer, 
             fail("INVALID_RECORDING_TIME", "녹음 시작 시간을 확인해 주세요.", "invalid-argument");
         }
         if (topicId && (startedAt === 0 || endedAt <= startedAt || endedAt > clock() + 5 * 60 * 1000)) {
-            fail("INVALID_RECORDING_TIME", "종료된 대단원 녹음의 시간을 확인해 주세요.", "invalid-argument");
+            fail("INVALID_RECORDING_TIME", "종료된 소단원 녹음의 시간을 확인해 주세요.", "invalid-argument");
         }
         if (!providers.startRecording) fail("CONFIGURATION", "녹음 변환 서버 설정을 확인해 주세요.");
         const attempt = randomUUID();
@@ -124,11 +124,9 @@ function createLearningService({ db, access, command, clock, id, text, integer, 
         const callback = db.collection("clovaCallbacks").doc(attempt);
         const reservation = await checked(uid, p, true, async (tx, { ref, s }) => {
             if (s.status !== "ENDED" && !(s.status === "LIVE" && topicId)) {
-                fail("LESSON_NOT_ENDED", "수업 중에는 종료된 대단원 녹음만 변환할 수 있어요.");
+                fail("LESSON_NOT_ENDED", "수업 중에는 종료된 소단원 녹음만 변환할 수 있어요.");
             }
-            if (topicId && (await topicFor(tx, ref, topicId)).parentTopicId) {
-                fail("INVALID_TOPIC", "녹음을 연결할 대단원을 선택해 주세요.");
-            }
+            if (topicId) await topicFor(tx, ref, topicId);
             const job = jobRef(ref, recordingId);
             const existing = (await tx.get(job)).data();
             const legacy = (await tx.get(jobRef(ref))).data();
@@ -319,27 +317,36 @@ function createLearningService({ db, access, command, clock, id, text, integer, 
                 ? (await tx.get(ref.collection("questions").doc(id(p.questionId)))).data() : null;
             if (mode === "answer" && (!question || question.deletedAt)) fail("NOT_FOUND", "접수된 질문을 찾지 못했어요.", "not-found");
             const topicId = question?.topicId || p.topicId;
-            const topic = await topicFor(tx, ref, topicId);
+            const topic = await topicFor(tx, ref, topicId, mode === "answer");
+            // Questions remain attached to a major topic, whereas recordings and study
+            // materials belong to children. Answer drafts use only that major's sources.
+            const sourceTopics = new Set([topicId]);
+            if (mode === "answer" && !topic.parentTopicId) {
+                const children = await all(tx, ref.collection("topics").where("parentTopicId", "==", topicId));
+                for (const child of children) if (!child.deletedAt) sourceTopics.add(child.id);
+            }
             const draft = lectureDraft(ref);
             const material = (await tx.get(draft)).data();
             const parts = material ? await all(tx, draft.collection("revisions").doc(material.sourceId)
                 .collection("parts").orderBy("id")) : [];
-            const transcript = parts.filter(part => part.topicId === topicId).map(part => part.text).join("\n");
+            const transcript = parts.filter(part => sourceTopics.has(part.topicId)).map(part => part.text).join("\n");
             if (transcript.length > 100000) fail("AI_INPUT_TOO_LONG", "이 대주제의 원문이 길어요. 구간을 나누어 주세요.");
-            const notes = (await tx.get(ref.collection("learningNoteDrafts").doc(topicId))).data();
+            const notes = sourceTopics.size > 1
+                ? (await all(tx, ref.collection("learningNoteDrafts"))).filter(note => sourceTopics.has(note.id))
+                : [(await tx.get(ref.collection("learningNoteDrafts").doc(topicId))).data()].filter(Boolean);
             const questions = mode === "supplement" || mode === "quiz"
                 ? (await all(tx, ref.collection("questions").where("topicId", "==", topicId).limit(20)))
                     .filter(item => !item.deletedAt).map(item => item.text)
                 : [];
             if ((mode === "summary" && !transcript) ||
-                    (mode === "quiz" && !transcript && !notes?.summary && !notes?.supplement && !questions.length)) {
+                    (mode === "quiz" && !transcript && !notes.some(note => note.summary || note.supplement) && !questions.length)) {
                 fail("NO_AI_SOURCE", "먼저 이 대주제에 원문이나 복습 자료를 준비해 주세요.");
             }
             return {
                 topic: topic.title,
                 transcript,
-                summary: notes?.summary || "",
-                supplement: notes?.supplement || "",
+                summary: notes.map(note => note.summary || "").filter(Boolean).join("\n"),
+                supplement: notes.map(note => note.supplement || "").filter(Boolean).join("\n"),
                 question: question?.text || "",
                 questions
             };

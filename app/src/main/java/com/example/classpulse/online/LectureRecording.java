@@ -40,7 +40,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** One consent starts a session: rotate files at major-unit boundaries, stop before ending class. */
+/** One consent starts a session: rotate files at subtopic boundaries, stop before ending class. */
 public final class LectureRecording extends Service {
     private static final String CHANNEL = "lecture_recording";
     private static final String STOP = "classpulse.stop_lecture";
@@ -237,7 +237,7 @@ public final class LectureRecording extends Service {
 
     public static void stop(Context context) {
         // Called on the main thread by UI/notification. Release MIC before any network round trip.
-        if (instance != null) instance.finishRecording("녹음을 종료했어요. 저장한 대단원은 업로드·변환을 계속해요.");
+        if (instance != null) instance.finishRecording("녹음을 종료했어요. 저장한 소단원은 업로드·변환을 계속해요.");
         else context.stopService(new Intent(context, LectureRecording.class));
     }
 
@@ -274,7 +274,7 @@ public final class LectureRecording extends Service {
                         for (com.google.firebase.firestore.DocumentSnapshot topic : topics) {
                             if (topic.get("deletedAt") != null) continue;
                             String parent = topic.getString("parentTopicId");
-                            groups.put(topic.getId(), parent == null || parent.isEmpty() ? topic.getId() : parent);
+                            if (parent != null && !parent.isEmpty()) groups.put(topic.getId(), topic.getId());
                         }
                         sessionWatch = db.collection("sessions").document(sessionId)
                                 .addSnapshotListener(MetadataChanges.INCLUDE, (snapshot, error) -> {
@@ -292,7 +292,7 @@ public final class LectureRecording extends Service {
                                     else applySession(OnlineJson.json(snapshot.getData()));
                                 });
                     }).addOnFailureListener(error -> finishRecording("수업 목차를 확인하지 못해 녹음을 시작하지 않았어요."));
-            events.setValue(new Event(uid, sessionId, "수업 상태를 확인한 뒤 대단원 자동 녹음을 시작해요."));
+            events.setValue(new Event(uid, sessionId, "수업 상태를 확인한 뒤 소단원 자동 녹음을 시작해요."));
         } catch (Exception error) {
             finishRecording("녹음을 시작하지 못했어요. 마이크 권한과 저장 공간을 확인해 주세요.");
         }
@@ -308,7 +308,7 @@ public final class LectureRecording extends Service {
                 && !progress.optString("currentVisitId").isEmpty();
         String group = hasVisit ? groups.get(progress.optString("currentTopicId")) : "";
         if (live && hasVisit && group == null) {
-            finishRecording("현재 대단원을 찾지 못해 녹음을 중단했어요."); return;
+            finishRecording("현재 소단원을 찾지 못해 녹음을 중단했어요."); return;
         }
         LectureRecordingPlan.Action action = plan.update(session.optLong("progressVersion"), live, hasVisit, group == null ? "" : group);
         switch (action) {
@@ -359,7 +359,7 @@ public final class LectureRecording extends Service {
                     .putLong(activeKey + "/pendingStartedAt", pending.startedAt).commit()) throw new IllegalStateException("recording journal");
             recorder.start();
             foreground();
-            events.setValue(new Event(uid, sessionId, "대단원 녹음 중 · 다음 대단원으로 넘어가면 자동 업로드·STT를 시작해요."));
+            events.setValue(new Event(uid, sessionId, "소단원 녹음 중 · 다음 소단원으로 넘어가면 자동 업로드·STT를 시작해요."));
         } catch (Exception error) {
             finishRecording("녹음을 시작하지 못했어요. 마이크 권한과 저장 공간을 확인해 주세요.");
         }
@@ -375,8 +375,8 @@ public final class LectureRecording extends Service {
                 new Intent(this, LectureRecording.class).setAction(STOP), PendingIntent.FLAG_IMMUTABLE);
         ServiceCompat.startForeground(this, NOTIFICATION_ID, new NotificationCompat.Builder(this, CHANNEL)
                         .setSmallIcon(R.drawable.ic_stat_classpulse)
-                        .setContentTitle(recorder == null ? "ClassPulse 자동 녹음 대기" : "ClassPulse 대단원 녹음 중")
-                        .setContentText("대단원별 자동 변환 · 수업 종료 시 마이크가 꺼져요.")
+                        .setContentTitle(recorder == null ? "ClassPulse 자동 녹음 대기" : "ClassPulse 소단원 녹음 중")
+                        .setContentText("소단원별 자동 변환 · 수업 종료 시 마이크가 꺼져요.")
                         .setContentIntent(open)
                         .addAction(0, "녹음 종료", stop)
                         .setOngoing(true)
@@ -430,7 +430,7 @@ public final class LectureRecording extends Service {
         }
         pending = null;
         pendingTopic = "";
-        events.setValue(new Event(uid, sessionId, saved ? "대단원 녹음을 저장했어요. 자동으로 업로드·변환해요." : "녹음이 너무 짧거나 저장하지 못했어요."));
+        events.setValue(new Event(uid, sessionId, saved ? "소단원 녹음을 저장했어요. 자동으로 업로드·변환해요." : "녹음이 너무 짧거나 저장하지 못했어요."));
         // A very short unit can fail MediaRecorder.stop(); never upload a broken container.
         return saved;
     }

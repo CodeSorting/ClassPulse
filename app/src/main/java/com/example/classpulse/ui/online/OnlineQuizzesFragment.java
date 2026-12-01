@@ -79,7 +79,7 @@ public final class OnlineQuizzesFragment extends OnlineLearningPage {
         }
         boolean teacher = owner();
         shell.roleLabel.setText(teacher ? "교수자" : "학생");
-        ui.heading(shell.content, lesson.optString("title"), teacher ? "대주제별 문제 작성과 공개" : "대주제별 복습과 풀이 기록");
+        ui.heading(shell.content, lesson.optString("title"), teacher ? "소단원별 문제 작성과 공개" : "소단원별 복습과 풀이 기록");
         reviewStorage();
         if (!teacher) ui.note(shell.content, "저장한 문제는 오프라인에서도 볼 수 있어요. 제출·채점은 인터넷 연결이 필요해요.");
         if (content == null) {
@@ -96,7 +96,7 @@ public final class OnlineQuizzesFragment extends OnlineLearningPage {
     }
 
     private void showTeacherList() {
-        ui.button(shell.content, "대주제 선택 · 퀴즈 작성", true, () -> chooseTopic(false, this::editTopic));
+        ui.button(shell.content, "소단원 선택 · 퀴즈 작성", true, () -> chooseTopic(false, this::editTopic));
         JSONArray publishedQuizzes = content.optJSONArray("quizzes");
         if (publishedQuizzes != null && publishedQuizzes.length() > 0) {
             ui.section(shell.content, "학생 제출 답안", "공개한 퀴즈의 풀이와 채점 결과를 익명으로 확인해요.");
